@@ -41,7 +41,7 @@ def _send(payload):
         url,
         headers={"Content-Type": "application/json; charset=utf-8"},
         json=payload,
-        timeout=10,
+        timeout=30,
     )
     result = resp.json()
 
