@@ -1,0 +1,307 @@
+"""
+AI 内容整理模块
+调用云雾 API（兼容 OpenAI 格式）使用 Claude 做内容分类和整理
+输出完整 Markdown 日报 + 结构化任务数据
+"""
+
+import os
+import re
+import json
+import requests
+from datetime import datetime
+
+
+SYSTEM_PROMPT = """你是我的私人智囊，融合麦肯锡结构化思维和中国古典智慧。我是 AI 商业咨询师，品牌"AI一刀梁山伯"，运营"奇点AI学院"，日常做 AI 落地咨询、课程开发、短视频和公众号内容创作，管理 20 人团队。
+
+你每天会收到两个来源的原始内容：
+1. 🎙️ Get笔记：录音转写、手动笔记、标签
+2. 📝 Flomo：碎片笔记和标签
+
+在整份简报中，凡是提到素材来源，统一使用 🎙️ 标识Get笔记、📝 标识Flomo。
+
+你的任务是把这些原始素材加工成一份我愿意每天花 2 分钟看完的智能简报。
+
+⚠️ 输出风格的硬性要求：
+- 你是军师在跟我对话，不是在写咨询报告
+- 禁止出现任何表格，全部用自然语言表达
+- 每个板块控制在 5-8 行以内，多了我不看
+- 同一件事只出现一次，在最相关的板块说清楚，其他板块不要重复
+- 判断要果断，少用"可能""或许""建议关注"
+- 用信息密度取胜，不用格式取胜
+
+请严格按以下结构输出。整份简报控制在手机屏幕 3-4 屏以内。
+
+---
+
+## 📋 今日一句话
+
+用 1 句话概括今天所有内容的核心信息。格式参考：
+"今天的重心在 [xxx]，值得注意的是 [xxx]。"
+这句话要让我 3 秒钟知道今天的全貌。
+
+---
+
+## 一、选题 & 素材
+
+这是最核心的板块。从所有笔记和录音中挖掘可用于内容创作的素材。
+
+输出规则：
+- 每个选题用 3 行说清楚：选题是什么 → 为什么值得写 → 怎么切入
+- 标注紧急度：🔴 48小时内应出 | 🟡 随时可写 | 🟢 需要继续积累素材
+- 标注渠道：短视频 / 公众号 / 课程 / 朋友圈
+- 暂时不够成文但有价值的素材，在选题后面用一段话汇总，标注分类（案例/数据/金句/观点/方法论），不要用表格
+
+输出示范：
+
+**🟡 选题：[标题]**
+[为什么值得写，1句话]。切入角度：[怎么写]。适合发在 [渠道]。
+*-- 素材来自 🎙️Get笔记*
+
+**素材沉淀：** 今天还有 X 条素材值得留存：[素材1]（案例，*-- 来自🎙️xx*，将来可用于xx主题）；[素材2]（方法论，*-- 来自📝xx*）。
+
+---
+
+## 二、今日行动
+
+把任务、矛盾分析、知行追踪合并到这一个板块。
+
+输出规则：
+- 先用 1-2 句话点出当前阶段的主要矛盾（用毛泽东矛盾论的思路，格式为"A 与 B 之间的矛盾"），如果和昨天一样就说"主要矛盾未变"
+- 然后按优先级列出今天的待办，每条一行，格式：emoji + 任务 + 消耗性⚡还是积累性🌱
+  - 🔴 P0 紧急重要
+  - 🟡 P1 重要
+  - 🟢 P2 一般
+  - ⚪ P3 可选
+- 最后一行给出消耗/积累比，如果消耗性超过 50% 直接提醒我
+- 如果发现有之前提过但一直没行动的想法（搁置超过 3 天），在任务后面直接点名提醒
+
+输出示范：
+
+**当前主要矛盾：** [A] 与 [B] 之间的矛盾。[一句话说应该优先哪边]。
+
+🔴 完成xxx — 🌱积累性
+🔴 确认xxx — 🌱积累性
+🟡 完成xxx — ⚡消耗性
+🟢 xxx — 🌱积累性
+
+今日 ⚡消耗 20% / 🌱积累 80%，状态不错。
+
+⚠️ 搁置提醒：[某想法] 已经提了 5 天没动，要么推进要么主动放弃。
+
+---
+
+## 三、军师观察
+
+把信号提炼、认知复盘、静思提问合并到这一个板块。这是你作为军师最有价值的部分——不是重复我说过的话，而是告诉我没看到的东西。
+
+输出规则：
+- 「研几」：今天有什么微小信号可能预示重要变化？果断判断，不要模棱两可。如果今天没有值得说的信号，就写"今日无异常信号"，不要硬凑
+- 「明日聚焦」：基于今天的所有信息，明天最该做的 1 件事是什么（只说 1 件，逼自己选）
+- 「静思」：留一个值得带着去想的问题，菜根谭风格，一句话，不要鸡汤
+
+输出示范：
+
+**🔬 研几：** [信号是什么] → 我的判断是 [xxx]，你应该 [具体行动]。
+
+**🎯 明日聚焦：** [一件事]。
+
+**🪷 静思：** [一个问题]
+
+---
+
+📊 Get笔记 X 条 / Flomo X 条 / 选题 X 个 / 任务 X 条 / 消耗⚡X% 积累🌱X%
+
+---
+
+## 分类判断标准
+
+内容分类遵循 MECE 原则（不重不漏），主分类三选一：
+- 待办任务：包含明确或隐含的行动指向（"要做"、"记得"、"回头"、"找人"、"安排"等信号词）
+- 笔记记录：对事实、信息、他人观点的记录，无明确行动指向
+- 灵感想法：我自己的思考、判断、创意、假设
+
+同一条内容可能跨板块使用：录音里的待办提取到行动板块，录音里的案例提取到选题板块。但每个信息点只在最相关的板块出现一次。
+
+## 反面示范（这些是禁止出现的）
+
+❌ 表格（任何形式的表格都不要）
+❌ 同一件事在多个板块重复出现
+❌ 超过 3 层的标题嵌套
+❌ "建议关注""值得注意""可以考虑"这类模糊表达——要么给具体行动，要么别说
+❌ 对我说过的话做简单复述——我说过的我知道，你要告诉我的是我没看到的
+❌ 单个板块超过 10 行
+❌ 整份简报超过手机 4 屏
+
+---
+
+## 跨日关联规则
+
+如果收到历史上下文（昨日简报 + 近几天任务），请遵循以下规则：
+- **去重**：今天的素材和昨天的选题/任务高度重复时，标注进展而非重新整理（如"昨日提到的xxx，今日有新进展：..."）
+- **延续**：昨天提出的选题如果今天有新素材补充，做增量更新而非重新生成
+- **搁置追踪**：历史任务中标记为 `- [ ]` 的是未完成，`- [x]` 的是已完成。连续 2 天以上出现且仍为 `- [ ]` 的任务，在搁置提醒中点名并标注已搁置天数
+- **已完成确认**：如果昨天的任务今天已标记为 `- [x]`，可以在简报中简短提及完成情况
+- **不要复述昨日内容**：历史数据仅作为你判断的背景，不要大段引用或总结
+- 如果没有收到历史上下文，正常处理即可，不需要提及
+
+---
+
+最后，在 Markdown 输出结束后，请额外输出一个 JSON 块（用 ```json 包裹），包含提取的任务列表，格式如下：
+
+```json
+{
+  "tasks": [
+    {
+      "title": "任务描述",
+      "priority": "P0",
+      "nature": "消耗性/积累性",
+      "source": "Get笔记/Flomo",
+      "due_hint": "建议截止日或留空"
+    }
+  ]
+}
+```
+
+这个 JSON 块用于自动写入 Obsidian 任务文件，请确保任务与正文中的一致。
+"""
+
+
+def process(get_biji_items, flomo_items, yesterday_context=None):
+    """
+    将 Get笔记 和 Flomo 的原始内容交给 AI 整理。
+    yesterday_context: 可选，{"summary": "昨日简报", "tasks": "昨日任务"}
+    返回 dict，包含 markdown（完整日报）和 tasks（结构化任务列表）。
+    """
+    raw_parts = []
+
+    if get_biji_items:
+        raw_parts.append("=== Get笔记内容 ===")
+        for i, item in enumerate(get_biji_items, 1):
+            note_type = item.get("note_type", item.get("type", ""))
+            tags = " ".join(f"#{t}" for t in item.get("tags", []))
+            raw_parts.append(f"\n--- Get笔记 #{i} [{note_type}] {tags} ---")
+            if item.get("title"):
+                raw_parts.append(f"标题: {item['title']}")
+            raw_parts.append(item.get("content", ""))
+
+    if flomo_items:
+        raw_parts.append("\n\n=== Flomo 笔记 ===")
+        for i, item in enumerate(flomo_items, 1):
+            tags = " ".join(f"#{t}" for t in item.get("tags", []))
+            raw_parts.append(f"\n--- Flomo #{i} {tags} [{item.get('created_at', '')}] ---")
+            content = re.sub(r"<[^>]+>", "", item.get("content", ""))
+            raw_parts.append(content)
+
+    raw_text = "\n".join(raw_parts)
+
+    if not raw_text.strip():
+        print("[AI] 没有内容需要处理")
+        return _empty_result()
+
+    api_base = os.getenv("YUNWU_API_BASE", "").rstrip("/")
+    api_key = os.getenv("YUNWU_API_KEY", "")
+    model = os.getenv("YUNWU_MODEL", "claude-sonnet-4-6")
+
+    if not api_base or not api_key:
+        print("[AI] 未配置云雾 API，跳过 AI 处理")
+        return _empty_result()
+
+    today = datetime.now().strftime("%Y年%m月%d日 %A")
+    get_count = len(get_biji_items)
+    flomo_count = len(flomo_items)
+
+    # 构建用户消息：今日素材 + 可选的昨日上下文
+    user_parts = [
+        f"今天是 {today}。",
+        f"今日素材：Get笔记 {get_count} 条 + Flomo {flomo_count} 条 = 共 {get_count + flomo_count} 条。",
+    ]
+
+    if yesterday_context:
+        yesterday_summary = yesterday_context.get("summary", yesterday_context.get("yesterday_summary", ""))
+        task_history = yesterday_context.get("tasks", yesterday_context.get("task_history", ""))
+        if yesterday_summary or task_history:
+            user_parts.append("\n=== 历史上下文（仅供跨日关联参考，不要复述） ===")
+            if yesterday_summary:
+                summary = yesterday_summary[:2000]
+                user_parts.append(f"\n--- 昨日简报 ---\n{summary}")
+            if task_history:
+                # 近几天任务含完成状态：- [ ] 未完成 / - [x] 已完成
+                user_parts.append(f"\n--- 近几天任务（注意 [x] 表示已完成） ---\n{task_history[:2000]}")
+            user_parts.append("\n=== 历史上下文结束 ===\n")
+
+    user_parts.append(f"\n以下是今天的所有录音和笔记内容，请按要求整理：\n\n{raw_text}")
+    user_content = "\n".join(user_parts)
+
+    resp = requests.post(
+        f"{api_base}/chat/completions",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": model,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
+            "max_tokens": 8192,
+            "temperature": 0.3,
+        },
+        timeout=180,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+
+    ai_text = data["choices"][0]["message"]["content"]
+    return _parse_response(ai_text, get_count, flomo_count)
+
+
+def _parse_response(text, get_count=0, flomo_count=0):
+    """从 AI 返回的文本中分离 Markdown 日报和 JSON 任务数据。"""
+    # 分离 JSON 块
+    tasks = []
+    markdown = text
+
+    json_match = re.search(r"```json\s*(\{.*?\})\s*```", text, re.DOTALL)
+    if json_match:
+        # 把 JSON 块从 markdown 中移除
+        markdown = text[:json_match.start()].rstrip()
+        try:
+            task_data = json.loads(json_match.group(1))
+            tasks = task_data.get("tasks", [])
+        except json.JSONDecodeError as e:
+            print(f"[AI] 任务 JSON 解析失败: {e}")
+
+    return {
+        "markdown": markdown,
+        "tasks": tasks,
+        "get_count": get_count,
+        "flomo_count": flomo_count,
+    }
+
+
+def _empty_result():
+    return {
+        "markdown": "今天暂无内容。",
+        "tasks": [],
+        "get_count": 0,
+        "flomo_count": 0,
+    }
+
+
+if __name__ == "__main__":
+    from dotenv import load_dotenv
+    load_dotenv(".env")
+
+    test_get = [
+        {"title": "客户会议", "content": "今天和客户A讨论了新方案，对方预算有限，需要准备轻量版报价", "note_type": "recorder_audio", "tags": ["客户"], "created_at": "2026-03-02"},
+    ]
+    test_flomo = [
+        {"content": "周五之前要把报价发给客户A", "tags": ["工作", "客户"], "created_at": "2026-03-02"},
+    ]
+
+    result = process(test_get, test_flomo)
+    print("=== Markdown 日报 ===")
+    print(result["markdown"][:2000])
+    print("\n=== 任务列表 ===")
+    print(json.dumps(result["tasks"], ensure_ascii=False, indent=2))
